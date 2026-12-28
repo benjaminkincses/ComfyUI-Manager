@@ -142,6 +142,72 @@ def test_install_of_an_id_that_no_list_has_says_where_it_was_looked_for(cm_cli):
 
     assert cm_cli.said() == ["ERROR: An error occurred while installing 'no-such-pack'.", "Node 'no-such-pack@unknown' not found in [default, cache]"]
 
+@pytest.mark.parametrize('core', ['legacy'], indirect=True)
+def test_cold_pip_registry_cache_explains_unknown_node(cm_cli, manager, core, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(core, 'get_config', lambda: {'network_mode': 'public'})
+    monkeypatch.setattr(core.manager_util, 'is_manager_pip_package', lambda: True)
+    cache_state = Mock(return_value='not-cached')
+    monkeypatch.setattr(core.manager_util, 'get_cache_state', cache_state)
+    monkeypatch.setattr(core.cnr_utils, 'is_cache_loading', False)
+    no_fetch = AsyncMock(side_effect=AssertionError('cold nonblocking cache must not fetch'))
+    monkeypatch.setattr(core.manager_util, 'get_data_with_cache', no_fetch)
+    # Exercise the actual pip reload guard and the shared cold-cache loader.
+    monkeypatch.setattr(sys.modules['folder_paths'], 'get_folder_paths', lambda name: [], raising=False)
+    asyncio.run(core.UnifiedManager.reload(manager, cache_mode='cache', dont_wait=False))
+    assert not manager.cnr_map
+    scope = cm_cli('install_node', manager_util=core.manager_util)
+    scope['install_node']('registry-only-pack')
+
+    assert cm_cli.said() == [
+        "ERROR: An error occurred while installing 'registry-only-pack'.",
+        "Node 'registry-only-pack@unknown' not found in [default, cache]",
+        "The Comfy Registry cache has not been downloaded yet. Retry with --mode remote.",
+    ]
+    no_fetch.assert_not_called()
+
+
+@pytest.mark.parametrize('core', ['legacy'], indirect=True)
+@pytest.mark.parametrize('network_mode, mode, pip_package, cache_state', [
+    ('public', 'cache', True, 'cached'),
+    ('public', 'cache', True, 'expired'),
+    ('public', 'remote', True, 'not-cached'),
+    ('public', 'local', True, 'not-cached'),
+    ('offline', 'cache', True, 'not-cached'),
+    ('private', 'cache', True, 'not-cached'),
+    ('public', 'cache', False, 'not-cached'),
+])
+def test_registry_cache_hint_only_for_cold_public_pip_cache(
+    cm_cli, manager, core, monkeypatch, network_mode, mode, pip_package, cache_state  # noqa: F811
+):
+    monkeypatch.setattr(core, 'get_config', lambda: {'network_mode': network_mode})
+    monkeypatch.setattr(core.manager_util, 'is_manager_pip_package', lambda: pip_package)
+    monkeypatch.setattr(core.manager_util, 'get_cache_state', lambda uri: cache_state)
+    # Keep channel normalization independent of network policy: no network or install is needed.
+    lookup_error = LookupError(f"Node 'no-such-pack@unknown' not found in [default, {mode}]")
+    monkeypatch.setattr(manager, 'get_git_install_url', AsyncMock(side_effect=lookup_error))
+    scope = cm_cli('install_node', manager_util=core.manager_util, cmd_ctx=Mock(no_deps=False, channel='default', mode=mode))
+    scope['install_node']('no-such-pack')
+
+    assert cm_cli.said() == [
+        "ERROR: An error occurred while installing 'no-such-pack'.",
+        str(lookup_error),
+    ]
+
+
+@pytest.mark.parametrize('core', ['legacy'], indirect=True)
+def test_cold_registry_cache_does_not_warn_for_a_bundled_pack(cm_cli, manager, core, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(core, 'get_config', lambda: {'network_mode': 'public'})
+    monkeypatch.setattr(core.manager_util, 'is_manager_pip_package', lambda: True)
+    monkeypatch.setattr(core.manager_util, 'get_cache_state', lambda uri: 'not-cached')
+    manager.get_custom_nodes = AsyncMock(return_value={'bundled-pack': {'files': ['https://example.invalid/bundled']}})
+    install = Mock(return_value=core.ManagedResult('install-git').with_target('unknown'))
+    monkeypatch.setattr(manager, '_install_git', install)
+    cm_cli('install_node', manager_util=core.manager_util)['install_node']('bundled-pack')
+
+    install.assert_called_once()
+    assert cm_cli.said() == ['[INSTALLED] bundled-pack [UNKNOWN]']
+
+
 
 @pytest.mark.parametrize('enabled, method, answer, act, line', [
     (False, 'unified_enable', lambda result: result('enable').fail(REASON), 'enable_node', '1/1 [ FAIL ] git-pack => ' + REASON),

@@ -239,6 +239,12 @@ def install_node(node_spec_str, is_all=False, cnt_msg='', **kwargs):
             print("")
         else:
             print(f"ERROR: An error occurred while installing '{node_name}'.\n{res.msg}", style="bold red")
+            # A failed 'install' lookup is not conclusive if a pip install's Registry cache is still empty.
+            if (res.action == 'install' and cmd_ctx.mode == 'cache'
+                    and manager_util.is_manager_pip_package()
+                    and manager_util.get_cache_state(f'{core.cnr_utils.base_url}/nodes') == 'not-cached'
+                    and core.get_config()['network_mode'] == 'public'):
+                print("The Comfy Registry cache has not been downloaded yet. Retry with --mode remote.", style="bold yellow")
             if raise_on_fail:
                 raise NodeInstallError(node_name)
 
